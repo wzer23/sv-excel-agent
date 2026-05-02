@@ -1,0 +1,82 @@
+# Production compose stack for the Excel Assistant.
+#
+# Design notes for this VPS (Kortix is already running):
+#   - Nothing is published on host ports 80/443. The web container binds to
+#     127.0.0.1:18080 only, so the public ports stay free for Caddy/Nginx
+#     (or any future reverse proxy) to terminate TLS for excel.hypeer.cloud.
+#   - We avoid the high port range used by Kortix (13737-13741, 8008, 5432,
+#     etc.) entirely.
+#   - The backend never exposes a host port; it speaks to the web container
+#     over the private compose network.
+#
+# Required runtime artefacts on the host:
+#   - ./.env                                             (see .env.example)
+#   - ./secrets/google-vertex-service-account.json       (service account)
+#
+# Bring the stack up with:
+#     docker compose up -d --build
+#
+# Health check:
+#     curl http://127.0.0.1:18080/api/health
+
+name: excel-assistant
+
+services:
+  excel-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: app
+    image: excel-assistant-app:latest
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      EXCEL_ASSISTANT_DATA_DIR: /data
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/google_vertex_service_account.json
+    volumes:
+      - excel_data:/data
+      - ./secrets/google-vertex-service-account.json:/run/secrets/google_vertex_service_account.json:ro
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - excel_net
+
+  excel-web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: web
+    image: excel-assistant-web:latest
+    restart: unless-stopped
+    depends_on:
+      excel-app:
+        condition: service_healthy
+    ports:
+      # Bind to loopback only so the host's public 80/443 stays free for
+      # Caddy/Nginx to terminate TLS on excel.hypeer.cloud. Kortix keeps
+      # its own ports unaffected.
+      - "127.0.0.1:18080:80"
+    networks:
+      - excel_net
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  excel_data:
+    name: excel-assistant-data
+
+networks:
+  excel_net:
+    name: excel-assistant-net
+    driver: bridge

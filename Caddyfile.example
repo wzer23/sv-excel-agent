@@ -1,0 +1,48 @@
+# Caddyfile.example - Excel Assistant on excel.hypeer.cloud
+#
+# Drop the relevant blocks into /etc/caddy/Caddyfile (do NOT replace any
+# existing config that already serves Kortix). Reload with:
+#
+#     sudo systemctl reload caddy
+#
+# Caddy will obtain Let's Encrypt certificates automatically once the
+# Cloudflare A record for `excel` -> 82.70.85.147 is in place. If
+# Cloudflare proxy ("orange cloud") is enabled, set SSL/TLS mode to
+# "Full (strict)" in the Cloudflare dashboard.
+
+# ---------------------------------------------------------------------------
+# Required: public entrypoint for the Excel Assistant.
+# ---------------------------------------------------------------------------
+excel.hypeer.cloud {
+    encode zstd gzip
+
+    # Match the backend's MAX_UPLOAD_MB default. Bump together with the
+    # backend env var and the nginx client_max_body_size if needed.
+    request_body {
+        max_size 25MB
+    }
+
+    # AI requests can run up to ~120s. 180s gives a safety margin.
+    reverse_proxy 127.0.0.1:18080 {
+        transport http {
+            dial_timeout      10s
+            response_header_timeout 180s
+            read_timeout      180s
+            write_timeout     180s
+        }
+        header_up Host                {host}
+        header_up X-Real-IP           {remote_host}
+        header_up X-Forwarded-For     {remote_host}
+        header_up X-Forwarded-Proto   {scheme}
+    }
+}
+
+# ---------------------------------------------------------------------------
+# OPTIONAL: only add this block if Caddy is the proxy you want managing
+# Kortix as well. If Kortix is already exposed via another mechanism,
+# leave this block out so nothing changes there.
+# ---------------------------------------------------------------------------
+# kortix.hypeer.cloud {
+#     encode zstd gzip
+#     reverse_proxy 127.0.0.1:13737
+# }

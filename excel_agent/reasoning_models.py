@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Literal, overload
@@ -21,6 +22,9 @@ except ImportError:
     raise ImportError("openai package is required for OpenRouter model support")
 
 logger = logging.getLogger(__name__)
+
+GOOGLE_VERTEX_PREFIX = "google-vertex:"
+DEFAULT_VERTEX_LOCATION = "us-central1"
 
 
 @dataclass(init=False)
@@ -309,20 +313,133 @@ def needs_reasoning_support(model_string: str) -> bool:
     return False
 
 
+def _is_google_vertex(model_string: str) -> bool:
+    """Whether the model string targets the Google Vertex AI provider."""
+    return model_string.startswith(GOOGLE_VERTEX_PREFIX)
+
+
+def create_google_vertex_model(model_name: str, **kwargs) -> Model:
+    """
+    Create a Pydantic AI Google model wired to Vertex AI.
+
+    Authentication strategy:
+    - If ``GOOGLE_APPLICATION_CREDENTIALS`` points at a service-account JSON
+      file, load it via ``google.oauth2.service_account`` and pass the
+      credentials object to ``GoogleProvider``. The project is taken from
+      ``GOOGLE_CLOUD_PROJECT`` if set, otherwise from the service account
+      JSON's ``project_id`` field.
+    - Otherwise build a ``GoogleProvider`` with ``vertexai=True`` and rely on
+      Application Default Credentials. ``GOOGLE_CLOUD_PROJECT`` is required
+      in that mode and surfaces a clear ``ValueError`` if missing.
+
+    Args:
+        model_name: The Vertex/Gemini model id (e.g. ``gemini-2.5-flash``).
+        **kwargs: Forwarded to :class:`pydantic_ai.models.google.GoogleModel`
+            (typically ``settings`` or ``profile``).
+
+    Returns:
+        A :class:`pydantic_ai.models.google.GoogleModel` instance bound to
+        Vertex AI.
+    """
+    try:
+        from pydantic_ai.models.google import GoogleModel
+        from pydantic_ai.providers.google import GoogleProvider
+    except ImportError as exc:  # pragma: no cover - only on misconfigured envs
+        raise ImportError(
+            "pydantic-ai must be installed with Google support to use "
+            "google-vertex models. Ensure pydantic-ai>=1.11 and google-auth "
+            "are installed."
+        ) from exc
+
+    location = os.getenv("GOOGLE_CLOUD_LOCATION") or DEFAULT_VERTEX_LOCATION
+    credentials_path = os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
+
+    if credentials_path:
+        try:
+            from google.oauth2 import service_account
+        except ImportError as exc:  # pragma: no cover
+            raise ImportError(
+                "google-auth is required to load service-account JSON for "
+                "Vertex AI. Install with `pip install google-auth`."
+            ) from exc
+
+        if not os.path.exists(credentials_path):
+            raise ValueError(
+                f"GOOGLE_APPLICATION_CREDENTIALS points to {credentials_path!r} "
+                "but that file does not exist. Mount the service account JSON "
+                "into the container before starting."
+            )
+
+        credentials = service_account.Credentials.from_service_account_file(
+            credentials_path,
+            scopes=["https://www.googleapis.com/auth/cloud-platform"],
+        )
+        project = os.getenv("GOOGLE_CLOUD_PROJECT") or getattr(
+            credentials, "project_id", None
+        )
+        if not project:
+            raise ValueError(
+                "Could not resolve a Google Cloud project for Vertex AI. "
+                "Set GOOGLE_CLOUD_PROJECT or use a service account JSON that "
+                "includes a project_id."
+            )
+
+        provider = GoogleProvider(
+            credentials=credentials,
+            project=project,
+            location=location,
+            vertexai=True,
+        )
+        return GoogleModel(model_name, provider=provider, **kwargs)
+
+    # No service account file: fall back to Application Default Credentials.
+    # This path is intended for environments such as GCE/GKE/Cloud Run where
+    # ADC is wired in by the platform.
+    project = os.getenv("GOOGLE_CLOUD_PROJECT")
+    if not project:
+        raise ValueError(
+            "Vertex AI requires either GOOGLE_APPLICATION_CREDENTIALS pointing "
+            "at a service account JSON, or GOOGLE_CLOUD_PROJECT set so "
+            "Application Default Credentials can be used."
+        )
+
+    provider = GoogleProvider(
+        project=project,
+        location=location,
+        vertexai=True,
+    )
+    return GoogleModel(model_name, provider=provider, **kwargs)
+
+
 def get_model_for_config(model_string: str, **kwargs) -> Model | str:
     """
     Get the appropriate model for a configuration string.
 
-    For OpenRouter reasoning models, returns an OpenRouterReasoningModel.
-    For other models, returns the string to let pydantic-ai handle it.
+    Routing rules:
+    - ``google-vertex:<model>`` -> Vertex AI via service-account JSON or ADC.
+    - OpenRouter reasoning models -> :class:`OpenRouterReasoningModel`.
+    - Anything else -> the original string, letting pydantic-ai resolve it.
 
     Args:
-        model_string: Model string (e.g., 'openrouter:google/gemini-3-pro-preview')
-        **kwargs: Additional arguments for model creation
+        model_string: Model string (e.g., ``'openrouter:google/gemini-3-pro-preview'``
+            or ``'google-vertex:gemini-2.5-flash'``).
+        **kwargs: Additional arguments for model creation.
 
     Returns:
-        Either a Model instance or the original string
+        Either a Model instance or the original string.
     """
+    if not model_string:
+        raise ValueError("model_string must be a non-empty string")
+
+    if _is_google_vertex(model_string):
+        model_name = model_string.split(":", 1)[1]
+        if not model_name:
+            raise ValueError(
+                "google-vertex model string requires a model name after the colon, "
+                "e.g. 'google-vertex:gemini-2.5-flash'"
+            )
+        return create_google_vertex_model(model_name, **kwargs)
+
     if needs_reasoning_support(model_string):
         model_name = model_string.split(":", 1)[1]
         return create_openrouter_model(model_name, **kwargs)

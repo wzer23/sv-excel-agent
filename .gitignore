@@ -1,4 +1,6 @@
 .env
+.env.local
+.env.*.local
 **/node_modules
 excel_agent.egg-info
 **/__pycache__
@@ -10,3 +12,9 @@ excel_agent.egg-info
 .pytest_cache/
 
 eval_outputs/
+
+# Production deployment artefacts (never commit credentials or runtime data)
+secrets/*.json
+demo/ExcelAssistant/uploads/
+demo/ExcelAssistant/outputs/
+data/

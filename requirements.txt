@@ -7,9 +7,16 @@ fastmcp==2.12.4
 openai>=1.0.0
 rich>=13.0.0
 
+# Google Vertex AI (Gemini) provider
+# pydantic-ai 1.11 already pulls google-genai/google-auth, but pin them
+# explicitly so a clean Docker image always has the right deps.
+google-auth>=2.30.0
+google-genai>=1.0.0
+
 # Demo: ExcelAssistant (FastAPI web app)
 fastapi>=0.100.0
 uvicorn>=0.20.0
+python-multipart>=0.0.9
 
 # Demo: SlackExcelWorkflow (Slack bot)
 python-dotenv>=1.0.0
